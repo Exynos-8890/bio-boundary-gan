@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# OS
+.DS_Store
+
+# Secrets
+.env.local
+.env
+
+# Run artifacts
+gan/runs/
+runs/
+
+# IDE
+.vscode/
+.idea/
