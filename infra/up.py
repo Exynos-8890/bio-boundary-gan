@@ -23,7 +23,8 @@ with urllib.request.urlopen(base + "/props", timeout=5) as response:
     props = json.load(response)
     context = props["default_generation_settings"]["n_ctx"]
     slots = props.get("total_slots", 1)
-print("@status " + json.dumps({"health": health, "context": context, "slots": slots}), flush=True)
+    model_path = props.get("model_path", "")
+print("@status " + json.dumps({"health": health, "context": context, "slots": slots, "model_path": model_path}), flush=True)
 """
 
 
@@ -153,8 +154,14 @@ def print_progress(line):
 
 def deploy(args):
     started = time.perf_counter()
-    print(f"Deploying to {args.session} with n_ctx={args.context}, parallel={args.parallel}", flush=True)
-    source = VM_SCRIPT.read_text(encoding="utf-8") + f"\ndeploy({args.context}, {args.restart}, {args.parallel})\n"
+    print(
+        f"Deploying {args.model} to {args.session} with n_ctx={args.context}, parallel={args.parallel}",
+        flush=True,
+    )
+    source = (
+        VM_SCRIPT.read_text(encoding="utf-8")
+        + f"\ndeploy({args.context}, {args.restart}, {args.parallel}, {args.model!r})\n"
+    )
     stages = {}
     vm_report = {}
     output = ""
@@ -177,8 +184,8 @@ def deploy(args):
     if not vm_report and not error:
         error = output.strip() or "Colab did not return a deployment report"
     return {**vm_report, "status": "failed" if error else "ok", "error": error,
-            "session": args.session, "context": args.context, "parallel": args.parallel,
-            "stages": stages, "seconds": elapsed(started)}
+            "session": args.session, "model_key": args.model, "context": args.context,
+            "parallel": args.parallel, "stages": stages, "seconds": elapsed(started)}
 
 
 def check_status(args):
@@ -194,7 +201,11 @@ def check_status(args):
     for line in output.splitlines():
         if line.startswith("@status "):
             health = json.loads(line.removeprefix("@status "))
-            print(f"health: {health['health']} | n_ctx: {health['context']} | slots: {health.get('slots', 1)}")
+            model_name = Path(health.get("model_path") or "").name or "unknown"
+            print(
+                f"health: {health['health']} | model: {model_name} | "
+                f"n_ctx: {health['context']} | slots: {health.get('slots', 1)}"
+            )
             return {**health, "error": error or (None if health["health"] == "ok" else "Health check failed")}
     return {"error": error or output.strip() or "Colab did not return a health check result"}
 
@@ -203,6 +214,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpu", type=str.upper, choices=("L4", "A100", "H100", "T4", "G4"), default="L4")
     parser.add_argument("--session", "-s", default="l4")
+    parser.add_argument("--model", "-m", choices=("gemma4", "qwen"), default="gemma4",
+                        help="Model preset to deploy (default: gemma4)")
     parser.add_argument("--status", action="store_true", help="Check session, health and context")
     parser.add_argument("--context", type=int, default=131_072)
     parser.add_argument("--parallel", type=int, default=1, help="Number of concurrent llama-server slots")

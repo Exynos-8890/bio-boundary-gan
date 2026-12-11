@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from typing import Any
 
-DEFAULT_MODEL = "qwen3.8-27b-uncensored"
+DEFAULT_MODEL = "gemma-4-31b-heretic"
 
 _RELAY = """
 import json, urllib.request

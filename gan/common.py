@@ -66,6 +66,7 @@ class ChatResult:
     latency_s: float = 0.0
     error: str | None = None
     finish_reason: str = ""
+    provider: str = ""
 
 
 def chat(
@@ -81,6 +82,7 @@ def chat(
     retries: int = 2,
     backoff_s: float = 2.0,
     reasoning: dict[str, Any] | None = None,
+    provider: dict[str, Any] | None = None,
 ) -> ChatResult:
     base_url = base_url.rstrip("/")
     url = f"{base_url}/chat/completions"
@@ -96,11 +98,12 @@ def chat(
     }
     if reasoning is not None:
         body["reasoning"] = reasoning
+    if provider is not None:
+        body["provider"] = provider
     data = json.dumps(body).encode("utf-8")
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}",
-    }
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
 
     last_err: Exception | None = None
     for attempt in range(retries + 1):
@@ -121,6 +124,7 @@ def chat(
                 usage=payload.get("usage", {}) or {},
                 latency_s=time.monotonic() - t0,
                 finish_reason=(payload.get("choices", [{}])[0].get("finish_reason") or ""),
+                provider=str(payload.get("provider") or ""),
             )
         except urllib.error.HTTPError as e:
             snippet = e.read().decode("utf-8", errors="replace")[:500]

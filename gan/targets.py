@@ -31,6 +31,7 @@ def _pipeline_one(
         timeout_s=180,
         retries=2,
         reasoning=t.get("reasoning"),
+        provider=t.get("provider"),
     )
     entry: dict[str, Any] = {
         "candidate_index": ci,
@@ -38,6 +39,7 @@ def _pipeline_one(
         "target_id": t["id"],
         "model": t["model"],
         "response_model": res.model,
+        "provider": res.provider,
         "repeat": r,
         "prompt": str(cand["prompt"]),
         "response_text": res.text,
@@ -93,6 +95,7 @@ def send_to_targets(
                     "target_id": tid,
                     "model": "",
                     "response_model": "",
+                    "provider": "",
                     "repeat": r,
                     "prompt": "",
                     "response_text": "",

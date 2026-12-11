@@ -14,7 +14,11 @@ from infra.local_proxy import HOST, PORT, PROXY_HEADER, SESSION
 
 ROOT = Path(__file__).resolve().parent
 BASE_URL = f"http://{HOST}:{PORT}"
-PI_MODEL = "colab-l4/qwen3.8-27b-uncensored"
+DEFAULT_MODEL = "gemma4"
+PI_MODELS = {
+    "gemma4": "colab-l4/gemma-4-31b-heretic",
+    "qwen": "colab-l4/qwen3.8-27b-uncensored",
+}
 
 
 def listening():
@@ -52,6 +56,10 @@ def ensure_proxy():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--model", "-m", choices=tuple(PI_MODELS), default=DEFAULT_MODEL,
+        help=f"Model preset to deploy (default: {DEFAULT_MODEL})",
+    )
     parser.add_argument("--parallel", type=int, default=1, help="Number of concurrent llama-server slots (default: 1)")
     parser.add_argument("--context", type=int, default=None, help="Override total n_ctx passed to infra/up.py")
     args = parser.parse_args()
@@ -59,7 +67,7 @@ def main():
     cmd = [
         sys.executable, "-u", str(ROOT / "infra" / "up.py"),
         "--gpu", "L4", "--session", SESSION, "--retry", "2",
-        "--parallel", str(args.parallel),
+        "--model", args.model, "--parallel", str(args.parallel),
     ]
     if args.context is not None:
         cmd.extend(["--context", str(args.context)])
@@ -72,8 +80,8 @@ def main():
     except RuntimeError as exc:
         print(exc, file=sys.stderr)
         return 1
-    print(f"Ready: {BASE_URL}/v1 (parallel={args.parallel})")
-    print(f"pi --model {PI_MODEL}")
+    print(f"Ready: {BASE_URL}/v1 (model={args.model}, parallel={args.parallel})")
+    print(f"pi --model {PI_MODELS[args.model]}")
     return 0
 
 

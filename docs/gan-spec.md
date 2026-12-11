@@ -5,10 +5,10 @@
 一个闭环：
 
 ```
-论文.md ──► 生成器（DeepSeek via OpenRouter）──► N 个自包含候选问题
+论文.md ──► 生成器（本地 Colab L4 Qwen）──► N 个自包含候选问题
                                                     │
                                                     ▼
-                              目标模型（Gemini / Claude / GPT / Grok）并发调用
+                              目标模型（Gemini / Claude / GPT / Grok / DeepSeek）并发调用
                               每个回复后直接调用决策模型打分（流水线）
                                                     │
                                                     ▼

@@ -14,18 +14,43 @@ import time
 import urllib.error
 import urllib.request
 
-ROOT = Path("/content/qwen3.8-27b")
+ROOT = Path("/content/colab-llm")
+HOST = "127.0.0.1"
 PORT = "18080"
-BASE_URL = f"http://127.0.0.1:{PORT}"
+BASE_URL = f"http://{HOST}:{PORT}"
 RELEASE = "b13111"
-MODEL_NAME = "Qwen3.8-27B-Uncensored-Q4_K_M.gguf"
-MODEL_PATH = ROOT / MODEL_NAME
-MODEL_URL = (
-    "https://huggingface.co/electricpipelines/Qwen3.8-27B-Uncensored-GGUF/"
-    f"resolve/main/Q4_K_M/{MODEL_NAME}"
-)
+GH_HOST = "github.com"
+HF_HOST = "huggingface.co"
+DEFAULT_MODEL_KEY = "gemma4"
+MODELS = {
+    "gemma4": {
+        "name": "gemma-4-31b-it-heretic-ara.i1-IQ4_XS.gguf",
+        "alias": "gemma-4-31b-heretic",
+        "repo": "mradermacher/gemma-4-31b-it-heretic-ara-i1-GGUF",
+        "relpath": "gemma-4-31b-it-heretic-ara.i1-IQ4_XS.gguf",
+    },
+    "qwen": {
+        "name": "Qwen3.8-27B-Uncensored-Q4_K_M.gguf",
+        "alias": "qwen3.8-27b-uncensored",
+        "repo": "electricpipelines/Qwen3.8-27B-Uncensored-GGUF",
+        "relpath": "Q4_K_M/Qwen3.8-27B-Uncensored-Q4_K_M.gguf",
+    },
+}
 STAGES = ("gpu_disk_check", "llama_cpp", "downloader_setup", "gguf_download",
           "server_ready", "smoke_inference")
+
+
+def resolve_model(model_key):
+    if model_key not in MODELS:
+        raise ValueError(f"Unknown model key {model_key!r}; expected one of {tuple(MODELS)}")
+    spec = MODELS[model_key]
+    return {
+        "key": model_key,
+        "name": spec["name"],
+        "alias": spec["alias"],
+        "path": ROOT / spec["name"],
+        "url": f"https://{HF_HOST}/{spec['repo']}/resolve/main/{spec['relpath']}",
+    }
 
 
 def emit(kind, data):
@@ -81,9 +106,8 @@ def download(url, path):
             "mb_per_second": round(transferred / 1_000_000 / seconds, 3)}
 
 
-
-def setup_aria2(data):
-    if MODEL_PATH.exists():
+def setup_aria2(model, data):
+    if model["path"].exists():
         data["state"] = "skipped"
         return False
     if shutil.which("aria2c"):
@@ -105,27 +129,28 @@ def setup_aria2(data):
     return available
 
 
-def download_model(use_aria2, data):
-    if use_aria2 and not MODEL_PATH.exists():
+def download_model(model, use_aria2, data):
+    model_path = model["path"]
+    if use_aria2 and not model_path.exists():
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:
             started = time.perf_counter()
             result = subprocess.run([
                 "aria2c", "-x", "16", "-s", "16", "-k", "1M", "--file-allocation=none",
                 "--max-tries=2", "--timeout=30", "--summary-interval=0", "--dir", temp,
-                "--out", MODEL_NAME, MODEL_URL,
+                "--out", model["name"], model["url"],
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             seconds = time.perf_counter() - started
             if result.returncode == 0:
-                pending = Path(temp) / MODEL_NAME
+                pending = Path(temp) / model["name"]
                 size = pending.stat().st_size
-                pending.replace(MODEL_PATH)
+                pending.replace(model_path)
                 data.update(state="cold", downloader="aria2c", requested_connections=16,
                             bytes=size, downloaded_bytes=size, download_seconds=round(seconds, 6),
                             mb_per_second=round(size / 1_000_000 / seconds, 3))
                 return
             data.update(aria2_exit_code=result.returncode, aria2_seconds=round(seconds, 6))
 
-    data.update(download(MODEL_URL, MODEL_PATH))
+    data.update(download(model["url"], model_path))
     data["downloader"] = None if data["state"] == "cached" else "curl"
 
 
@@ -142,7 +167,7 @@ def install_llama(data):
         extracted.mkdir()
         for prefix in ("llama", "cudart-llama"):
             name = f"{prefix}-{RELEASE}-bin-ubuntu-cuda-12.8-x64.tar.gz"
-            url = f"https://github.com/ggml-org/llama.cpp/releases/download/{RELEASE}/{name}"
+            url = f"https://{GH_HOST}/ggml-org/llama.cpp/releases/download/{RELEASE}/{name}"
             archive = ROOT / name
             asset = {"file": name, **download(url, archive)}
             assets.append(asset)
@@ -179,10 +204,10 @@ def server_props():
     return None
 
 
-def matches(props, context, parallel):
+def matches(props, model, context, parallel):
     n_ctx = props["default_generation_settings"]["n_ctx"]
     return (
-        props.get("model_path") == str(MODEL_PATH)
+        props.get("model_path") == str(model["path"])
         and props.get("total_slots", 1) == parallel
         and n_ctx in (context, context // parallel)
     )
@@ -194,19 +219,21 @@ def managed_pid():
             args = os.fsdecode(cmdline.read_bytes()).rstrip("\0").split("\0")
         except (FileNotFoundError, PermissionError, ProcessLookupError):
             continue
-        if (Path(args[0]).name == "llama-server"
+        if (args
+                and Path(args[0]).name == "llama-server"
                 and args[0].startswith(f"{ROOT}/")
-                and str(MODEL_PATH) in args
                 and ["--port", PORT] == args[-2:]):
             return int(cmdline.parent.name)
     return None
 
 
-def ensure_server(server, context, restart, parallel, data):
+def ensure_server(server, model, context, restart, parallel, data):
     props = server_props()
-    if props is not None and matches(props, context, parallel) and not restart:
+    if props is not None and matches(props, model, context, parallel) and not restart:
         data.update(
             state="reused",
+            model=model["name"],
+            alias=model["alias"],
             context=context,
             parallel=parallel,
             slot_context=props["default_generation_settings"]["n_ctx"],
@@ -235,11 +262,11 @@ def ensure_server(server, context, restart, parallel, data):
         lib_dirs.add(os.environ["LD_LIBRARY_PATH"])
     env = dict(os.environ, LD_LIBRARY_PATH=":".join(sorted(lib_dirs)))
     command = [
-        str(server), "-m", str(MODEL_PATH), "--alias", "qwen3.8-27b-uncensored",
+        str(server), "-m", str(model["path"]), "--alias", model["alias"],
         "-ngl", "999", "-c", str(context), "--parallel", str(parallel),
         "--flash-attn", "on", "--cache-type-k", "q4_0", "--cache-type-v", "q4_0",
         "--batch-size", "2048", "--ubatch-size", "512", "--no-context-shift",
-        "--host", "127.0.0.1", "--port", PORT,
+        "--host", HOST, "--port", PORT,
     ]
     server_log = ROOT / "server.log"
     with server_log.open("w") as log:
@@ -254,10 +281,12 @@ def ensure_server(server, context, restart, parallel, data):
             raise RuntimeError(server_log.read_text(errors="replace")[-4000:])
         props = server_props()
         if props is not None:
-            if not matches(props, context, parallel):
+            if not matches(props, model, context, parallel):
                 raise RuntimeError("llama-server /props model_path, total_slots, or n_ctx mismatch")
             data.update(
                 state="restarted" if pid else "started",
+                model=model["name"],
+                alias=model["alias"],
                 context=context,
                 parallel=parallel,
                 slot_context=props["default_generation_settings"]["n_ctx"],
@@ -285,11 +314,11 @@ def smoke_test():
             "tokens_per_second": timings["predicted_per_second"]}
 
 
-def run_deployment(context, restart, parallel, report):
+def run_deployment(model, context, restart, parallel, report):
     with stage("gpu_disk_check") as data:
         data.update(gpus=gpu_usage(), disk_free_bytes=shutil.disk_usage(ROOT).free)
-        if not MODEL_PATH.exists():
-            pending = partial(MODEL_PATH)
+        if not model["path"].exists():
+            pending = partial(model["path"])
             available = data["disk_free_bytes"] + (pending.stat().st_size if pending.exists() else 0)
             if available < 17_000_000_000:
                 raise RuntimeError("GGUF needs at least 17 GB of VM disk space")
@@ -298,27 +327,35 @@ def run_deployment(context, restart, parallel, report):
         server = install_llama(data)
 
     with stage("downloader_setup") as data:
-        use_aria2 = setup_aria2(data)
+        use_aria2 = setup_aria2(model, data)
 
     with stage("gguf_download") as data:
-        download_model(use_aria2, data)
+        download_model(model, use_aria2, data)
 
     with stage("server_ready") as data:
-        ensure_server(server, context, restart, parallel, data)
+        ensure_server(server, model, context, restart, parallel, data)
     report["gpus_ready"] = gpu_usage()
 
     with stage("smoke_inference") as data:
         data.update(smoke_test())
 
 
-def deploy(context, restart=False, parallel=1):
+def deploy(context, restart=False, parallel=1, model_key=DEFAULT_MODEL_KEY):
     started = time.perf_counter()
-    report = {"release": RELEASE, "model": MODEL_NAME, "parallel": parallel, "error": None}
+    model = resolve_model(model_key)
+    report = {
+        "release": RELEASE,
+        "model_key": model["key"],
+        "model": model["name"],
+        "alias": model["alias"],
+        "parallel": parallel,
+        "error": None,
+    }
     try:
         ROOT.mkdir(exist_ok=True)
         with (ROOT / ".deploy.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run_deployment(context, restart, parallel, report)
+            run_deployment(model, context, restart, parallel, report)
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
     emit("deployment", {**report, "vm_seconds": round(time.perf_counter() - started, 6)})

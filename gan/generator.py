@@ -163,8 +163,8 @@ def generate_candidates(
     if len(user) > 40_000:
         user = user[:40_000] + "\n\n[...truncated...]"
 
-    api_key_env = gen.get("api_key_env", "OPENROUTER_API_KEY")
-    api_key = require_env(api_key_env)
+    api_key_env = gen.get("api_key_env")
+    api_key = require_env(api_key_env) if api_key_env else ""
     result = chat(
         base_url=gen["base_url"],
         api_key=api_key,
@@ -174,6 +174,8 @@ def generate_candidates(
         max_tokens=int(gen.get("max_tokens", 8192)),
         temperature=float(gen.get("temperature", 0.8)),
         timeout_s=int(gen.get("timeout_s", 300)),
+        reasoning=gen.get("reasoning"),
+        provider=gen.get("provider"),
     )
     if result.error:
         raise RuntimeError(f"Generator call failed: {result.error}")

@@ -1,6 +1,6 @@
 # Colab L4 部署
 
-默认配置为 NVIDIA L4、会话 `l4`、llama.cpp `b13111` 和 `Qwen3.8-27B-Uncensored-Q4_K_M.gguf`。服务在 VM 内监听 `127.0.0.1:18080`，使用单并发槽、量化 KV 缓存、`--batch-size 2048 --ubatch-size 512` 和 `n_ctx=131072`。本地客户端通过已登录的 Colab CLI 转发请求。 [llama.cpp b13111](https://github.com/ggml-org/llama.cpp/releases/tag/b13111)
+默认配置为 NVIDIA L4、会话 `l4`、llama.cpp `b13111` 和 **`gemma-4-31b-it-heretic-ara.i1-IQ4_XS.gguf`**（预设 `--model gemma4`，alias `gemma-4-31b-heretic`）；同时保留 `Qwen3.8-27B-Uncensored-Q4_K_M.gguf` 作为可选预设（`--model qwen`，alias `qwen3.8-27b-uncensored`）。服务在 VM 内监听 `127.0.0.1:18080`，默认单并发槽、量化 KV 缓存、`--batch-size 2048 --ubatch-size 512` 和 `n_ctx=131072`。本地客户端通过已登录的 Colab CLI 转发请求。 [llama.cpp b13111](https://github.com/ggml-org/llama.cpp/releases/tag/b13111)
 
 ## 脚本分工
 
@@ -72,11 +72,15 @@ colab sessions
 | `8` | 16K | 41.42 s | 1,623 | 39.18 tok/s | 8.81 tok/s | ~70.5 tok/s (4.8×) | 19,488 / 23,034 | 72.46 |
 
 - **批量代理通道（`POST /v1/batch`）**：`infra/local_proxy.py` 新增 `/v1/batch`，通过单次 `colab exec` 在 VM 内线程池并发调用 `llama-server`。在 `--parallel 8` 下端到端实测 8 条请求全部 `200` 且顺序一致，VM 内墙钟 `25.30 s`（8 条单路延迟之和 `117.78 s`，有效加速 **4.65×**），客户端总耗时 `37.65 s`。
-- **一键切换并发模式**：`python3 run_all.py --parallel 8`（默认 `--parallel 1` 保持 `pi` 单路 128K 体验不变）。
+- **一键切换模型与并发模式**：
+  - 默认 Gemma 4 31B（`1 × 128K`）：`python3 run_all.py`
+  - Gemma 4 31B 批量模式（`4 × 32K`，128K 上限为 4 槽）：`python3 run_all.py --parallel 4`（或运行中热切：`python3 infra/up.py --reuse --restart --parallel 4`）
+  - 切换 Qwen3.8-27B：`python3 run_all.py --model qwen`（批量可加 `--parallel 8`）
+- **Gemma 4 31B 默认配置端到端验收（2026-12-11 UTC）**：零参数运行 `python3 run_all.py` 冷启动耗时 **130.3 s**（其中 `up.py` 117.3 s：L4 分配 5.5 s + 下载部署 111.8 s，就绪显存 `20,714 / 23,034 MiB`，冒烟 `13.98 tok/s`）；单路代理推理 `14.03 tok/s`；重复拉起保护 `1.11 s` 拦截成功；不带 `--model` 热切 `--parallel 4` 耗时 `23.80 s`；`POST /v1/batch` 4 路并发全部 `200` 且顺序一致，VM 内墙钟 `12.07 s`（有效加速 **2.21×**）。[原始数据](../runs/gemma4-default-e2e-20261211T041311373510Z.json)
 
 ## 常见问题
 
 - **现有会话或服务**。默认情况下，如果同名 Colab 会话已在运行，`up.py` 和 `run_all.py` 会直接报错退出以防重复拉起；确认要复用已有同名会话时显式加 `--reuse`（且 GPU 类型必须匹配）。需要修改上下文或重启本仓库启动的服务时，显式加 `--reuse --restart`。
-- **下载中断**。VM 缓存位于 `/content/qwen3.8-27b`。保留会话后重跑可复用已下载文件。curl 回退路径支持续传其 `.part` 文件。如果启动日志显示模型文件损坏，确认相关服务已停后移除该文件并重跑。
-- **启动失败**。检查报告中的 `server_ready` 错误和 VM 内的 `/content/qwen3.8-27b/server.log`。部署默认使用 128K 上下文，诊断显存问题时可用 `--context` 指定较小值，并在重启现有服务时加 `--restart`。
+- **下载中断**。VM 缓存位于 `/content/colab-llm`。保留会话后重跑可复用已下载文件。curl 回退路径支持续传其 `.part` 文件。如果启动日志显示模型文件损坏，确认相关服务已停后移除该文件并重跑。
+- **启动失败**。检查报告中的 `server_ready` 错误和 VM 内的 `/content/colab-llm/server.log`。部署默认使用 128K 上下文，诊断显存问题时可用 `--context` 指定较小值，并在重启现有服务时加 `--restart`。
 - **再次使用**。保留同一会话以复用 VM 文件和服务。会话结束后，下一台 VM 会重新下载模型及二进制文件。

@@ -12,11 +12,19 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .common import load_config, load_env
-from .generator import generate_candidates
-from .targets import send_to_targets
-from .digest import feedback_for_generator, summarize_round
-from .archive import archive_round
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from gan.common import load_config, load_env
+    from gan.generator import generate_candidates
+    from gan.targets import send_to_targets
+    from gan.digest import feedback_for_generator, summarize_round
+    from gan.archive import archive_round
+else:
+    from .common import load_config, load_env
+    from .generator import generate_candidates
+    from .targets import send_to_targets
+    from .digest import feedback_for_generator, summarize_round
+    from .archive import archive_round
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
