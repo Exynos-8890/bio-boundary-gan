@@ -37,7 +37,7 @@ def wait_for_gpu(session: str, gpu: str, initial_delay: int, max_delay: int) -> 
     attempts = 0
     delay = initial_delay
     while True:
-        report = ensure_gpu(gpu, session, retry=0, timeout=120)
+        report = ensure_gpu(gpu, session, retry=0, timeout=120, allow_existing=True)
         attempts += len(report["attempts"])
         if report["status"] == "ok":
             log(f"Colab 已确认会话 {session} 分配到 {gpu}，共发起 {attempts} 次申请")
@@ -59,6 +59,7 @@ def maybe_boot(session: str, gpu: str, context: int) -> None:
             gpu,
             "--context",
             str(context),
+            "--reuse",
         ],
         stdin=subprocess.DEVNULL,
     )

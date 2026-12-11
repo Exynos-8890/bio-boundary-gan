@@ -179,10 +179,12 @@ def server_props():
     return None
 
 
-def matches(props, context):
+def matches(props, context, parallel):
+    n_ctx = props["default_generation_settings"]["n_ctx"]
     return (
         props.get("model_path") == str(MODEL_PATH)
-        and props["default_generation_settings"]["n_ctx"] == context
+        and props.get("total_slots", 1) == parallel
+        and n_ctx in (context, context // parallel)
     )
 
 
@@ -200,10 +202,15 @@ def managed_pid():
     return None
 
 
-def ensure_server(server, context, restart, data):
+def ensure_server(server, context, restart, parallel, data):
     props = server_props()
-    if props is not None and matches(props, context) and not restart:
-        data.update(state="reused", context=context)
+    if props is not None and matches(props, context, parallel) and not restart:
+        data.update(
+            state="reused",
+            context=context,
+            parallel=parallel,
+            slot_context=props["default_generation_settings"]["n_ctx"],
+        )
         return
 
     pid = managed_pid()
@@ -229,7 +236,7 @@ def ensure_server(server, context, restart, data):
     env = dict(os.environ, LD_LIBRARY_PATH=":".join(sorted(lib_dirs)))
     command = [
         str(server), "-m", str(MODEL_PATH), "--alias", "qwen3.8-27b-uncensored",
-        "-ngl", "999", "-c", str(context), "--parallel", "1",
+        "-ngl", "999", "-c", str(context), "--parallel", str(parallel),
         "--flash-attn", "on", "--cache-type-k", "q4_0", "--cache-type-v", "q4_0",
         "--batch-size", "2048", "--ubatch-size", "512", "--no-context-shift",
         "--host", "127.0.0.1", "--port", PORT,
@@ -247,9 +254,15 @@ def ensure_server(server, context, restart, data):
             raise RuntimeError(server_log.read_text(errors="replace")[-4000:])
         props = server_props()
         if props is not None:
-            if not matches(props, context):
-                raise RuntimeError("llama-server /props model_path or n_ctx mismatch")
-            data.update(state="restarted" if pid else "started", context=context, pid=proc.pid)
+            if not matches(props, context, parallel):
+                raise RuntimeError("llama-server /props model_path, total_slots, or n_ctx mismatch")
+            data.update(
+                state="restarted" if pid else "started",
+                context=context,
+                parallel=parallel,
+                slot_context=props["default_generation_settings"]["n_ctx"],
+                pid=proc.pid,
+            )
             return
         time.sleep(0.25)
     raise TimeoutError(f"llama-server did not become ready in 180 s. See {server_log}")
@@ -272,7 +285,7 @@ def smoke_test():
             "tokens_per_second": timings["predicted_per_second"]}
 
 
-def run_deployment(context, restart, report):
+def run_deployment(context, restart, parallel, report):
     with stage("gpu_disk_check") as data:
         data.update(gpus=gpu_usage(), disk_free_bytes=shutil.disk_usage(ROOT).free)
         if not MODEL_PATH.exists():
@@ -291,21 +304,21 @@ def run_deployment(context, restart, report):
         download_model(use_aria2, data)
 
     with stage("server_ready") as data:
-        ensure_server(server, context, restart, data)
+        ensure_server(server, context, restart, parallel, data)
     report["gpus_ready"] = gpu_usage()
 
     with stage("smoke_inference") as data:
         data.update(smoke_test())
 
 
-def deploy(context, restart):
+def deploy(context, restart=False, parallel=1):
     started = time.perf_counter()
-    report = {"release": RELEASE, "model": MODEL_NAME, "error": None}
+    report = {"release": RELEASE, "model": MODEL_NAME, "parallel": parallel, "error": None}
     try:
         ROOT.mkdir(exist_ok=True)
         with (ROOT / ".deploy.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run_deployment(context, restart, report)
+            run_deployment(context, restart, parallel, report)
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
     emit("deployment", {**report, "vm_seconds": round(time.perf_counter() - started, 6)})

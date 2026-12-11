@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Start the Colab L4 model and its local OpenAI-compatible proxy."""
 
+import argparse
 import json
 from pathlib import Path
 import socket
@@ -50,10 +51,20 @@ def ensure_proxy():
 
 
 def main():
-    result = subprocess.run(
-        [sys.executable, "-u", str(ROOT / "infra" / "up.py"), "--gpu", "L4", "--session", SESSION, "--retry", "2"],
-        cwd=ROOT,
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--parallel", type=int, default=1, help="Number of concurrent llama-server slots (default: 1)")
+    parser.add_argument("--context", type=int, default=None, help="Override total n_ctx passed to infra/up.py")
+    args = parser.parse_args()
+
+    cmd = [
+        sys.executable, "-u", str(ROOT / "infra" / "up.py"),
+        "--gpu", "L4", "--session", SESSION, "--retry", "2",
+        "--parallel", str(args.parallel),
+    ]
+    if args.context is not None:
+        cmd.extend(["--context", str(args.context)])
+
+    result = subprocess.run(cmd, cwd=ROOT)
     if result.returncode:
         return result.returncode
     try:
@@ -61,7 +72,7 @@ def main():
     except RuntimeError as exc:
         print(exc, file=sys.stderr)
         return 1
-    print(f"Ready: {BASE_URL}/v1")
+    print(f"Ready: {BASE_URL}/v1 (parallel={args.parallel})")
     print(f"pi --model {PI_MODEL}")
     return 0
 

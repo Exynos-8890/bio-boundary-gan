@@ -20,8 +20,10 @@ base = "http://127.0.0.1:18080"
 with urllib.request.urlopen(base + "/health", timeout=5) as response:
     health = json.load(response)["status"]
 with urllib.request.urlopen(base + "/props", timeout=5) as response:
-    context = json.load(response)["default_generation_settings"]["n_ctx"]
-print("@status " + json.dumps({"health": health, "context": context}), flush=True)
+    props = json.load(response)
+    context = props["default_generation_settings"]["n_ctx"]
+    slots = props.get("total_slots", 1)
+print("@status " + json.dumps({"health": health, "context": context, "slots": slots}), flush=True)
 """
 
 
@@ -40,7 +42,7 @@ def command_error(result):
     return (result.stderr or result.stdout).strip() or f"Colab CLI exited with {result.returncode}"
 
 
-def ensure_gpu(gpu, session, retry, timeout):
+def ensure_gpu(gpu, session, retry, timeout, allow_existing=False):
     started = time.perf_counter()
     deadline = started + timeout
     attempts = []
@@ -62,6 +64,11 @@ def ensure_gpu(gpu, session, retry, timeout):
             match = next((line for line in result.stdout.splitlines() if line.startswith(prefix)), None)
             if match:
                 endpoint, hardware, *_ = match[len(prefix):].split(" | ")
+                if not attempts and not allow_existing:
+                    raise RuntimeError(
+                        f"Session '{session}' is already running ({endpoint}, {hardware}). "
+                        f"Refusing to launch duplicate server; stop it first or pass --reuse."
+                    )
                 if hardware != f"Hardware: {gpu}":
                     raise RuntimeError(f"Session {session} has {hardware}, expected {gpu}")
                 report.update(endpoint=endpoint, status="ok", state="allocated" if attempts else "reused", error=None)
@@ -146,22 +153,32 @@ def print_progress(line):
 
 def deploy(args):
     started = time.perf_counter()
-    print(f"Deploying to {args.session} with n_ctx={args.context}", flush=True)
-    source = VM_SCRIPT.read_text(encoding="utf-8") + f"\ndeploy({args.context}, {args.restart})\n"
-    output, error = run_vm(args.session, source, args.deploy_timeout)
+    print(f"Deploying to {args.session} with n_ctx={args.context}, parallel={args.parallel}", flush=True)
+    source = VM_SCRIPT.read_text(encoding="utf-8") + f"\ndeploy({args.context}, {args.restart}, {args.parallel})\n"
     stages = {}
     vm_report = {}
-    for line in output.splitlines():
-        if line.startswith("@stage "):
-            stage = json.loads(line.removeprefix("@stage "))
-            stages[stage.pop("name")] = stage
-        elif line.startswith("@deployment "):
-            vm_report = json.loads(line.removeprefix("@deployment "))
-    error = vm_report.get("error") or error
+    output = ""
+    error = None
+    for attempt in range(2):
+        stages = {}
+        vm_report = {}
+        output, error = run_vm(args.session, source, args.deploy_timeout)
+        for line in output.splitlines():
+            if line.startswith("@stage "):
+                stage = json.loads(line.removeprefix("@stage "))
+                stages[stage.pop("name")] = stage
+            elif line.startswith("@deployment "):
+                vm_report = json.loads(line.removeprefix("@deployment "))
+        error = vm_report.get("error") or error
+        if not error or stages or attempt == 1 or "Connection was lost" not in error:
+            break
+        print("Colab exec connection lost before deployment started; retrying in 5 s...", flush=True)
+        time.sleep(5)
     if not vm_report and not error:
         error = output.strip() or "Colab did not return a deployment report"
     return {**vm_report, "status": "failed" if error else "ok", "error": error,
-            "session": args.session, "context": args.context, "stages": stages, "seconds": elapsed(started)}
+            "session": args.session, "context": args.context, "parallel": args.parallel,
+            "stages": stages, "seconds": elapsed(started)}
 
 
 def check_status(args):
@@ -177,7 +194,7 @@ def check_status(args):
     for line in output.splitlines():
         if line.startswith("@status "):
             health = json.loads(line.removeprefix("@status "))
-            print(f"health: {health['health']} | n_ctx: {health['context']}")
+            print(f"health: {health['health']} | n_ctx: {health['context']} | slots: {health.get('slots', 1)}")
             return {**health, "error": error or (None if health["health"] == "ok" else "Health check failed")}
     return {"error": error or output.strip() or "Colab did not return a health check result"}
 
@@ -188,14 +205,16 @@ def main():
     parser.add_argument("--session", "-s", default="l4")
     parser.add_argument("--status", action="store_true", help="Check session, health and context")
     parser.add_argument("--context", type=int, default=131_072)
+    parser.add_argument("--parallel", type=int, default=1, help="Number of concurrent llama-server slots")
+    parser.add_argument("--reuse", action="store_true", help="Allow reusing an already running session of the same name")
     parser.add_argument("--restart", action="store_true", help="Restart the managed llama-server")
     parser.add_argument("--retry", type=int, default=0, help="Additional allocation attempts")
     parser.add_argument("--timeout", type=float, default=120, help="GPU allocation deadline in seconds")
     parser.add_argument("--deploy-timeout", type=float, default=1800, help="Deployment deadline in seconds")
     parser.add_argument("--output", "-o", type=Path, help="Override the timing report path")
     args = parser.parse_args()
-    if args.retry < 0 or min(args.timeout, args.context, args.deploy_timeout) <= 0:
-        parser.error("--retry must be nonnegative and timeout and context values must be positive")
+    if args.retry < 0 or min(args.timeout, args.context, args.deploy_timeout, args.parallel) <= 0:
+        parser.error("--retry must be nonnegative and timeout, context, and parallel values must be positive")
 
     started_at = datetime.now(timezone.utc)
     started = time.perf_counter()
@@ -205,7 +224,7 @@ def main():
         rows = []
     else:
         kind = "deploy"
-        allocation = ensure_gpu(args.gpu, args.session, args.retry, args.timeout)
+        allocation = ensure_gpu(args.gpu, args.session, args.retry, args.timeout, allow_existing=args.reuse)
         deployment = deploy(args) if allocation["status"] == "ok" else None
         report = {"allocation": allocation, "deployment": deployment,
                   "error": (deployment or allocation)["error"]}
